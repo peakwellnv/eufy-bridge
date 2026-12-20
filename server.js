@@ -8,6 +8,7 @@ import { CameraMedia, connectionDiagnostics } from "./media.js";
 import { transcode } from "./transcode.js";
 import { whatsappVideo } from "./whatsapp-video.js";
 import { frameFromClip } from "./frame.js";
+import { latestRecordingFrame } from "./latest-frame.js";
 import { SpeechLedger } from "./speech-ledger.js";
 import { installCellularRelay } from "./cellular-relay.js";
 import { Recordings } from "./recordings.js";
@@ -119,13 +120,26 @@ function checkVerifyToken(req, res) {
 
 // Cloud-only reads do not acquire the P2P media lock or wake a live stream.
 // Any future local-storage adapter must execute under media.exclusive.
-mountRecordings(app, process.env.RECORDINGS_ENABLED === 'true' ? new Recordings(async () => {
+const recordings = process.env.RECORDINGS_ENABLED === 'true' ? new Recordings(async () => {
   if (!ready) throw new MediaError('Camera login is not ready', 503);
   const cameraSn = process.env.EUFY_CAMERA_SN;
   if (!cameraSn) throw new MediaError('EUFY_CAMERA_SN is not configured', 503);
   const devices = await eufy.getDevices();
   return { eufy, media, api: eufy.api, cameraSn, device: devices.find(device => device.sn === cameraSn) };
-}, { timeZone: process.env.RECORDINGS_TIME_ZONE || 'America/Chicago' }) : null, process.env.RECORDINGS_ENABLED === 'true');
+}, { timeZone: process.env.RECORDINGS_TIME_ZONE || 'America/Chicago' }) : null;
+mountRecordings(app, recordings, process.env.RECORDINGS_ENABLED === 'true');
+
+// Still from the newest motion recording, for when live view cannot start.
+app.get("/latest-frame", async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const { jpeg, ...evidence } = await latestRecordingFrame(recordings, frameFromClip, { maxAgeSeconds: Number(req.query.maxAgeSeconds || 900) });
+    res.json({ ...evidence, image: { mime: "image/jpeg", base64: jpeg.toString("base64") } });
+  } catch (e) {
+    console.log('[latest-frame] failed: ' + (e?.message || String(e)));
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
 
 app.get("/verify", (req, res) => {
   if (!checkVerifyToken(req, res)) return;
