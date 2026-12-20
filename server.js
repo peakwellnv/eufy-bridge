@@ -219,6 +219,52 @@ app.post("/motion-settings", express.json({limit:"1kb"}), async (req,res)=>{
   } catch {res.status(502).json({error:"Motion setting not confirmed"});}
 });
 
+// Pan/tilt for a clearer booth view. Steps are bounded; presets let Sage return
+// to a saved "home" framing. Commands are fire-and-forget on the wire (no ack),
+// so responses say "command-sent", never that the camera moved.
+const PTZ_DIRECTIONS = new Set(["left", "right", "up", "down"]);
+async function ptzControls() {
+  const dev = await eufy.getDevice(process.env.EUFY_CAMERA_SN);
+  const ptz = typeof dev?.ptz === "function" ? dev.ptz() : undefined;
+  if (!ptz || typeof ptz.rotate !== "function") throw Object.assign(new Error("This camera does not report pan/tilt support"), { status: 501 });
+  return ptz;
+}
+app.get("/ptz-status", async (req, res) => {
+  if (!ready) return res.status(503).json({ error: "not logged in yet" });
+  try {
+    const ptz = await ptzControls();
+    let presets = null;
+    try { presets = (await ptz.preset().list?.({ timeoutMs: 8000 }))?.map(p => ({ id: p.id, enabled: p.raw?.enable ?? null })) ?? null; } catch { presets = null; }
+    res.json({ supported: true, presets });
+  } catch (e) { res.status(e.status || 502).json({ supported: false, error: e.message }); }
+});
+app.post("/ptz", express.json({ limit: "1kb" }), async (req, res) => {
+  if (!ready) return res.status(503).json({ error: "not logged in yet" });
+  const { action, steps = 1, preset } = req.body || {};
+  const isMove = PTZ_DIRECTIONS.has(action);
+  const isPreset = ["goto", "save"].includes(action);
+  if (!isMove && !isPreset) return res.status(400).json({ error: "action must be left, right, up, down, goto or save" });
+  if (isMove && !(Number.isInteger(steps) && steps >= 1 && steps <= 5)) return res.status(400).json({ error: "steps must be an integer 1-5" });
+  if (isPreset && !(Number.isInteger(preset) && preset >= 0 && preset <= 7)) return res.status(400).json({ error: "preset must be an integer 0-7" });
+  try {
+    const result = await media.exclusive(async () => {
+      const ptz = await ptzControls();
+      if (isMove) {
+        for (let i = 0; i < steps; i++) { await ptz.rotate(action); await new Promise(r => setTimeout(r, 700)); }
+        return { action, steps };
+      }
+      if (action === "save") await ptz.preset().save(preset); else await ptz.preset().goto(preset);
+      await new Promise(r => setTimeout(r, 1500));
+      return { action, preset };
+    });
+    console.log("[ptz] " + JSON.stringify(result));
+    res.json({ ...result, status: "command-sent", verified: false });
+  } catch (e) {
+    console.log("[ptz] failed: " + (e?.message || String(e)));
+    res.status(e.status || 502).json({ error: e.message, code: e.code });
+  }
+});
+
 app.get("/audio-status", async (req, res) => {
   try {
     if (!ready) return res.status(503).json({ error: "not logged in yet" });
