@@ -15,7 +15,16 @@ export function normalizeSnapshot(value, requestedSource) {
 
 /** One media operation at a time; reject overlap instead of piling up battery wakeups. */
 export class CameraMedia {
-  constructor(getCamera) { this.getCamera = getCamera; this.busy = false; }
+  constructor(getCamera, { frameFromClip, preferClip = false, log = console.log } = {}) {
+    this.getCamera = getCamera; this.busy = false; this.frameFromClip = frameFromClip;
+    this.preferClip = preferClip; this.log = log;
+  }
+  async liveFrameFromClip(cam) {
+    const clip = await this.recordClip(cam, 2);
+    const shot = normalizeSnapshot(await this.frameFromClip(clip), 'live');
+    this.lastLiveImageAt = shot.capturedAt;
+    return { ...shot, via: 'clip' };
+  }
   async exclusive(fn) {
     if (this.busy) {
       // Thrown before the camera is touched: nothing was captured or spoken.
@@ -29,7 +38,15 @@ export class CameraMedia {
   async snapshot(mode = 'live') {
     if (!['live', 'stored', 'auto'].includes(mode)) throw new MediaError('mode must be live, stored, or auto', 400);
     return this.exclusive(async cam => {
-      if (mode !== 'stored') {
+      if (mode !== 'stored' && this.preferClip && this.frameFromClip && typeof cam.recordFragments === 'function') {
+        // EUFY_OBSERVE_MODE=clip: the snapshot path has been failing on this
+        // camera while video works, so go straight to a frame from a fresh clip.
+        try { return await this.liveFrameFromClip(cam); }
+        catch (error) {
+          this.log('[observe] clip frame failed: ' + (error?.message || String(error)));
+          if (mode === 'live') throw error;
+        }
+      } else if (mode !== 'stored') {
         try {
           if (typeof cam.snapshotLive !== 'function') throw new MediaError('Live snapshot API unavailable', 501);
           const deadline = Date.now() + 60000;
@@ -47,7 +64,22 @@ export class CameraMedia {
           if (mode === 'live' && shot.source !== 'live') throw new MediaError('Only a retained image is available; no fresh view');
           if (shot.source === 'live') this.lastLiveImageAt = shot.capturedAt;
           return shot;
-        } catch (error) { if (mode === 'live') throw error; }
+        } catch (error) {
+          // Logged so a failing snapshot path is diagnosable; messages carry no secrets.
+          this.log('[observe] live snapshot failed: ' + (error?.message || String(error)));
+          // Video recording can work when the snapshot path does not. Take a
+          // frame from a fresh 2-second clip; it is live by construction.
+          if (this.frameFromClip && typeof cam.recordFragments === 'function') {
+            try {
+              const shot = await this.liveFrameFromClip(cam);
+              this.log('[observe] used a frame from a fresh clip');
+              return shot;
+            } catch (fallbackError) {
+              this.log('[observe] clip frame fallback failed: ' + (fallbackError?.message || String(fallbackError)));
+            }
+          }
+          if (mode === 'live') throw error;
+        }
       }
       if (typeof cam.snapshotStored !== 'function') throw new MediaError('Stored snapshot API unavailable', 501);
       return normalizeSnapshot(await cam.snapshotStored(), 'stored');
@@ -55,7 +87,10 @@ export class CameraMedia {
   }
   async clip(seconds = 10) {
     if (!Number.isInteger(seconds) || seconds < 2 || seconds > 20) throw new MediaError('seconds must be an integer from 2 to 20', 400);
-    return this.exclusive(async cam => {
+    return this.exclusive(cam => this.recordClip(cam, seconds));
+  }
+  async recordClip(cam, seconds) {
+    {
       if (typeof cam.recordFragments !== 'function') throw new MediaError('Video/audio recording API unavailable', 501);
       // Confirm live frames and retain the source through recording. A cold
       // cellular connection may fail its first acquisition, as with speech.
@@ -89,7 +124,7 @@ export class CameraMedia {
         if (!initialized || !mediaBytes) throw new MediaError('Camera delivered no playable video');
         return Buffer.concat(chunks);
       } finally { clearTimeout(startup); clearTimeout(timer); controller.abort(); try { stream.stop(); } finally { warm?.stop(); } }
-    });
+    }
   }
   async readyForSpeech(cam, milliseconds) {
     // A new consumer can be primed with one cached keyframe. Wait for a

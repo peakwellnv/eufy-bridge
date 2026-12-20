@@ -7,6 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { CameraMedia, connectionDiagnostics } from "./media.js";
 import { transcode } from "./transcode.js";
 import { whatsappVideo } from "./whatsapp-video.js";
+import { frameFromClip } from "./frame.js";
 import { SpeechLedger } from "./speech-ledger.js";
 import { installCellularRelay } from "./cellular-relay.js";
 import { Recordings } from "./recordings.js";
@@ -31,7 +32,7 @@ const media = new CameraMedia(async () => {
   const cam = dev.camera?.();
   if (!cam) throw Object.assign(new Error("Device has no camera API"), { status: 501 });
   return cam;
-});
+}, { frameFromClip, preferClip: process.env.EUFY_OBSERVE_MODE === "clip" });
 function tokenMatches(value) {
   const actual = Buffer.from(typeof value === "string" ? value : "");
   const expected = Buffer.from(process.env.BRIDGE_AUTH_TOKEN);
