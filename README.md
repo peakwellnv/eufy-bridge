@@ -22,6 +22,8 @@ Complete any CAPTCHA or 2FA at `/verify?token=<BRIDGE_AUTH_TOKEN>`. Keep that UR
 | `GET /clip?seconds=10` | Fragmented MP4, video and microphone audio when supplied. 2–20 requested seconds after startup; keyframes may extend output duration. |
 | `GET /listen?seconds=5` | Short microphone sample as base64 WAV. |
 | `POST /speak` | AAC, MP3, OGG or WAV bytes with matching audio Content-Type and unique `Idempotency-Key`. |
+| `GET /ptz-status` | Whether the camera reports pan/tilt, and its stored presets (0–7). |
+| `POST /ptz` | JSON `{action:"left|right|up|down", steps:1-5}` or `{action:"goto|save", preset:0-7}`. Fire-and-forget: responses say `command-sent`, not that the camera moved. |
 
 Speech accepts at most 2 MB encoded input and 30 seconds of AAC-LC, mono, 16 kHz after conversion. AAC frame size is limited to the device's 640 bytes. The converter uses 16 kbps; invalid/oversized frames fail before waking the speaker. A fresh frame warms the live connection before talkback. Finite audio is paced at playback speed.
 
