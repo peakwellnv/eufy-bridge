@@ -177,3 +177,47 @@ test('verified local list uses the CDT day and never exposes paths or key materi
   assert.deepEqual(await recordings.downloadRecording(result.recordings[0].id), fakeMp4);
   assert.equal(downloaded.storage_path, captured.storage_path);
 });
+
+test('coverage cache: a settled, fully listed window is re-served without the camera or the rate limit', async () => {
+  const old = { ...row, start_time: now / 1000 - 3600, end_time: now / 1000 - 3590 };
+  const { recordings, requests, downloads, advance } = setup([old]);
+  const since = new Date(now - 7200000).toISOString(), until = new Date(now - 1800000).toISOString();
+  const first = await recordings.listRecordings({ since, until });
+  assert.equal(first.recordings.length, 1);
+  advance(5000); // well inside the one-per-minute limit
+  const inner = await recordings.listRecordings({ since: new Date(now - 5400000).toISOString(), until });
+  assert.equal(requests.length, 1);
+  assert.equal(inner.cached, true);
+  assert.deepEqual(inner.recordings, first.recordings);
+  advance(20 * 60000); // original handle expired; the cache re-issues it
+  const again = await recordings.listRecordings({ since, until });
+  assert.equal(requests.length, 1);
+  await recordings.downloadRecording(again.recordings[0].id);
+  assert.equal(downloads.length, 1);
+});
+
+test('coverage cache: recent, truncated or partly covered windows still ask the camera', async () => {
+  const { recordings, requests, advance } = setup([]);
+  await recordings.listRecordings({ since: new Date(now - 600000).toISOString() }); // only the last 10 minutes
+  advance(61000);
+  await recordings.listRecordings({ since: new Date(now - 3600000).toISOString(), until: new Date(now - 600000).toISOString() });
+  assert.equal(requests.length, 2);
+  const old = { ...row, start_time: now / 1000 - 1200, end_time: now / 1000 - 1190 };
+  const full = setup([old]);
+  await full.recordings.listRecordings({ limit: 1, until: new Date(now - 600000).toISOString() });
+  full.advance(5000);
+  await assert.rejects(full.recordings.listRecordings({ limit: 1, until: new Date(now - 600000).toISOString() }), /one request per minute/);
+  const partial = setup([]);
+  await partial.recordings.listRecordings({ since: new Date(now - 7200000).toISOString(), until: new Date(now - 3600000).toISOString() });
+  partial.advance(5000);
+  await assert.rejects(partial.recordings.listRecordings({ since: new Date(now - 9000000).toISOString(), until: new Date(now - 3600000).toISOString() }), /one request per minute/);
+});
+
+test('coverage cache expires after its TTL', async () => {
+  const { recordings, requests, advance } = setup([]);
+  const q = { since: new Date(now - 7200000).toISOString(), until: new Date(now - 3600000).toISOString() };
+  await recordings.listRecordings(q);
+  advance(6 * 3600000 + 1);
+  await recordings.listRecordings(q);
+  assert.equal(requests.length, 2);
+});
