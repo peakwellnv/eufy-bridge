@@ -7,6 +7,11 @@ import { checkRecordingBytes, validateRecordingMp4 } from './recordings-mp4.js';
 
 export const RECORDINGS_LIST_INTERVAL_MS = 60000;
 const CACHE_TTL_MS = 15 * 60000;
+// Shared coverage cache: a fully listed past window is answered from memory, so the
+// analytics worker, after-hours alerts and Sage's video pull stop re-listing the camera.
+export const COVERAGE_TTL_MS = 6 * 3600000;
+export const COVERAGE_SETTLE_MS = 5 * 60000; // newer than this may still be uploading
+const COVERAGE_MAX_ITEMS = 5000;
 const EVENT_PATH = '/v3/event/app/get_all_video_record';
 
 function dateValue(value, name, fallback) {
@@ -61,6 +66,8 @@ export class Recordings {
     this.downloading = false;
     this.records = new Map();
     this.key = randomBytes(32);
+    this.coverage = []; // [{ since, until, at }] merged, fully listed and settled
+    this.covered = new Map(); // id -> { result, startMs, record, at }
   }
 
   async context() {
@@ -80,6 +87,8 @@ export class Recordings {
       catch { throw new MediaError(`${name} is not a valid camera-local date`, 400); }
     }
     const query = recordingQuery(dated, now);
+    const cached = this.fromCoverage(query, now);
+    if (cached) return cached;
     if (this.listing || now < this.nextListAt)
       throw new MediaError('Recording lists are limited to one request per minute', 429);
     this.nextListAt = now + RECORDINGS_LIST_INTERVAL_MS;
@@ -118,12 +127,54 @@ export class Recordings {
       for (const [id, record] of this.records) if (record.expiresAt <= now) this.records.delete(id);
       for (const [id, record] of pending) this.records.set(id, record);
       while (this.records.size > 500) this.records.delete(this.records.keys().next().value);
+      if (rows.length < query.limit) this.remember(query, metadata, pending, now);
       // A full descending page may have older records; expose that explicitly.
       return { recordings: metadata, possiblyTruncated: rows.length === query.limit };
     } catch (error) {
       if (error instanceof MediaError) throw error;
       throw new MediaError('Recordings service unavailable');
     } finally { this.listing = false; }
+  }
+
+  /** Answer from the coverage cache only when the whole window was listed in full and has settled. */
+  fromCoverage(query, now) {
+    this.coverage = this.coverage.filter(span => now - span.at < COVERAGE_TTL_MS);
+    if (query.until > now - COVERAGE_SETTLE_MS) return null;
+    if (!this.coverage.some(span => span.since <= query.since && span.until >= query.until)) return null;
+    const hits = [];
+    for (const [id, entry] of this.covered) {
+      if (now - entry.at >= COVERAGE_TTL_MS) { this.covered.delete(id); continue; }
+      if (entry.startMs >= query.since && entry.startMs <= query.until) hits.push([id, entry]);
+    }
+    hits.sort((a, b) => b[1].startMs - a[1].startMs);
+    const page = hits.slice(0, query.limit);
+    // Re-issue short-lived download handles for what is returned.
+    for (const [id, entry] of page) this.records.set(id, { ...entry.record, expiresAt: now + CACHE_TTL_MS });
+    return { recordings: page.map(([, entry]) => entry.result), possiblyTruncated: hits.length > query.limit, cached: true };
+  }
+
+  remember(query, metadata, pending, now) {
+    const settled = Math.min(query.until, now - COVERAGE_SETTLE_MS);
+    if (settled <= query.since) return;
+    for (const result of metadata) {
+      const startMs = Date.parse(result.startedAt);
+      if (startMs <= settled) this.covered.set(result.id, { result, startMs, record: pending.get(result.id), at: now });
+    }
+    if (this.covered.size > COVERAGE_MAX_ITEMS) { // never answer from a partial cache
+      this.covered.clear();
+      this.coverage = [];
+      return;
+    }
+    const spans = [...this.coverage, { since: query.since, until: settled, at: now }].sort((a, b) => a.since - b.since);
+    const merged = [];
+    for (const span of spans) {
+      const last = merged.at(-1);
+      if (last && span.since <= last.until + 1000) {
+        last.until = Math.max(last.until, span.until);
+        last.at = Math.min(last.at, span.at); // a merged span expires with its oldest part
+      } else merged.push({ ...span });
+    }
+    this.coverage = merged;
   }
 
   async downloadRecording(id) {

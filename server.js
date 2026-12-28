@@ -199,7 +199,15 @@ app.get("/power-status", async (req, res) => {
     if (!ready) return res.status(503).json({ error: "not logged in yet" });
     const dev = await eufy.getDevice(process.env.EUFY_CAMERA_SN);
     const battery = dev.battery?.();
-    res.json({ checkedAt: new Date().toISOString(), battery: battery?.level ?? null,
+    // Liveness facts from the SDK, not a verdict: the caller decides how stale is offline.
+    let lastSeenAt = null, availability = null;
+    try {
+      const seen = eufy.deviceState?.(process.env.EUFY_CAMERA_SN)?.lastSeenMs;
+      if (Number.isFinite(seen) && seen > 0) lastSeenAt = new Date(seen).toISOString();
+      const observed = eufy.deviceAvailability?.(process.env.EUFY_CAMERA_SN)?.availability;
+      if (observed === "available" || observed === "unavailable") availability = observed;
+    } catch {}
+    res.json({ checkedAt: new Date().toISOString(), lastSeenAt, availability, battery: battery?.level ?? null,
       charging: battery?.charging ?? null, configuredSource: battery?.powerSource ?? null,
       solarIntensity: battery?.solarIntensity ?? null, solarConnected24h: battery?.solarConnected24h ?? null,
       continuousPowerConfirmed: continuousPowerConfirmed(process.env, battery), policy: "five-minute-checks",
