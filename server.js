@@ -12,6 +12,7 @@ import { latestRecordingFrame } from "./latest-frame.js";
 import { SpeechLedger } from "./speech-ledger.js";
 import { installCellularRelay } from "./cellular-relay.js";
 import { Recordings } from "./recordings.js";
+import { DataBudget } from "./data-budget.js";
 import { continuousPowerConfirmed } from "./power.js";
 import { mountRecordings } from "./recordings-routes.js";
 import { MediaError } from "./media.js";
@@ -118,6 +119,11 @@ function checkVerifyToken(req, res) {
   return true;
 }
 
+// Cellular data cap for SD-card video (RECORDINGS_DAILY_MB, default 250; 0 = off on Wi-Fi).
+const dataBudget = new DataBudget({ path: (process.env.DATA_DIR || '/data') + '/data-budget.json',
+  dailyBytes: Number(process.env.RECORDINGS_DAILY_MB ?? 250) * 1048576,
+  timeZone: process.env.RECORDINGS_TIME_ZONE || 'America/Los_Angeles' });
+
 // Cloud-only reads do not acquire the P2P media lock or wake a live stream.
 // Any future local-storage adapter must execute under media.exclusive.
 const recordings = process.env.RECORDINGS_ENABLED === 'true' ? new Recordings(async () => {
@@ -126,7 +132,7 @@ const recordings = process.env.RECORDINGS_ENABLED === 'true' ? new Recordings(as
   if (!cameraSn) throw new MediaError('EUFY_CAMERA_SN is not configured', 503);
   const devices = await eufy.getDevices();
   return { eufy, media, api: eufy.api, cameraSn, device: devices.find(device => device.sn === cameraSn) };
-}, { timeZone: process.env.RECORDINGS_TIME_ZONE || 'America/Chicago' }) : null;
+}, { timeZone: process.env.RECORDINGS_TIME_ZONE || 'America/Chicago', budget: dataBudget }) : null;
 mountRecordings(app, recordings, process.env.RECORDINGS_ENABLED === 'true');
 
 // Still from the newest motion recording, for when live view cannot start.
@@ -207,7 +213,7 @@ app.get("/power-status", async (req, res) => {
       const observed = eufy.deviceAvailability?.(process.env.EUFY_CAMERA_SN)?.availability;
       if (observed === "available" || observed === "unavailable") availability = observed;
     } catch {}
-    res.json({ checkedAt: new Date().toISOString(), lastSeenAt, availability, battery: battery?.level ?? null,
+    res.json({ checkedAt: new Date().toISOString(), lastSeenAt, availability, cameraData: dataBudget.status(), battery: battery?.level ?? null,
       charging: battery?.charging ?? null, configuredSource: battery?.powerSource ?? null,
       solarIntensity: battery?.solarIntensity ?? null, solarConnected24h: battery?.solarConnected24h ?? null,
       continuousPowerConfirmed: continuousPowerConfirmed(process.env, battery), policy: "five-minute-checks",

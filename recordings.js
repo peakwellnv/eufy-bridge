@@ -54,7 +54,8 @@ export function parseRecording(record, cameraSn, id) {
 
 /** Saved-recording SDK wrapper. Local calendar access shares the existing media lock. */
 export class Recordings {
-  constructor(getContext, { now = Date.now, validateMp4 = validateRecordingMp4, readLocal = readLocalRecordingRows, downloadLocal = downloadLocalRecording, timeZone = 'America/Chicago' } = {}) {
+  constructor(getContext, { now = Date.now, validateMp4 = validateRecordingMp4, readLocal = readLocalRecordingRows, downloadLocal = downloadLocalRecording, timeZone = 'America/Chicago', budget = null } = {}) {
+    this.budget = budget;
     this.getContext = getContext;
     this.readLocal = readLocal;
     this.downloadLocal = downloadLocal;
@@ -191,8 +192,12 @@ export class Recordings {
       const { api, cameraSn } = context;
       if (cameraSn !== record.cameraSn || api.auth.userId !== record.ownerId)
         throw new MediaError('Unknown recording', 404);
-      if (record.storage === 'local' && record.localRow)
-        return await this.validateMp4(await this.downloadLocal(context, record.localRow), { expectedFrames: record.localRow.frame_num });
+      if (record.storage === 'local' && record.localRow) {
+        this.budget?.check();
+        const raw = await this.downloadLocal(context, record.localRow);
+        this.budget?.add(raw?.length ?? 0);
+        return await this.validateMp4(raw, { expectedFrames: record.localRow.frame_num });
+      }
       if (record.storage === 'local')
         throw new MediaError('Local recording download is not verified for this camera', 501);
       if (record.cipherId !== 0)
