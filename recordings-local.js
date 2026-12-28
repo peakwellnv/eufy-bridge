@@ -30,9 +30,13 @@ function failure(stage, error) {
   return new MediaError(`Local recordings ${stage} ${reason}`, reason === 'timed out' ? 504 : 502);
 }
 
+// A sleeping cellular camera can take 25-40 s to answer over P2P. Callers wait 60 s,
+// so the default stays under that. RECORDINGS_LIST_TIMEOUT_MS overrides (10-55 s).
+const LIST_TIMEOUT_MS = Math.min(55000, Math.max(10000, Number(process.env.RECORDINGS_LIST_TIMEOUT_MS) || 50000));
+
 /** Requires the running bridge's lock; never creates a second Eufy client. */
 export async function readLocalRecordingRows({ eufy, media, device, cameraSn }, query,
-  { signal = AbortSignal.timeout(35000), timeZone = 'America/Chicago' } = {}) {
+  { signal = AbortSignal.timeout(LIST_TIMEOUT_MS), timeZone = 'America/Chicago' } = {}) {
   if (!media?.exclusive || device?.sn !== cameraSn ||
       device?.raw?.member?.admin_user_id !== eufy?.api?.auth?.userId)
     throw new MediaError('Local recordings require the configured camera owner session', 403);
